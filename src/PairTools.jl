@@ -36,15 +36,28 @@ pairs_inds(::IndexLinear, itr, inds...) = Pairs(itr, LinearIndices(itr)[inds...]
 # This would allow `pairs(zeros(2,2))[2, 2]`
 # Base.getindex(v::Pairs, keys...) = getfield(v, :data)[keys...]
 
-function _pairs_expr(ex, inds=nothing)
+# `Base.replace_ref_begin_end!` is internal. Its signature changed from `(ex)`
+# to `(__module__::Module, ex)` in Julia v1.13.
+function _replace_ref_begin_end!(mod::Module, ex)
+    if applicable(Base.replace_ref_begin_end!, mod, ex)
+        return Base.replace_ref_begin_end!(mod, ex)
+    else
+        return Base.replace_ref_begin_end!(ex)
+    end
+end
+
+function _pairs_expr(mod::Module, ex, inds=nothing)
     if Meta.isexpr(ex, :ref)
-        ex = Base.replace_ref_begin_end!(ex)
+        ex = _replace_ref_begin_end!(mod, ex)
         ptup = isnothing(inds) ? (:pairs_inds,) : (:pairs_inds, inds)
         if Meta.isexpr(ex, :ref)
             ex = Expr(:call, ptup..., ex.args...)
-        else # ex replaced by let ...; foo[...]; end
-            @assert Meta.isexpr(ex, :let) && Meta.isexpr(ex.args[2], :ref)
+        elseif Meta.isexpr(ex, :let) # Julia < v1.13: let ...; foo[...]; end
+            @assert Meta.isexpr(ex.args[2], :ref)
             ex.args[2] = Expr(:call, ptup..., ex.args[2].args...)
+        else # Julia >= v1.13: begin local ...; foo[...]; end
+            @assert Meta.isexpr(ex, :block) && Meta.isexpr(ex.args[end], :ref)
+            ex.args[end] = Expr(:call, ptup..., ex.args[end].args...)
         end
         return Expr(:&&, true, esc(ex))
     else
@@ -95,11 +108,11 @@ pairs(::Vector{Int64})(...):
 ```
 """
 macro pairs(ex)
-   return _pairs_expr(ex)
+   return _pairs_expr(__module__, ex)
 end
 
 macro pairs(inds, ex)
-   return _pairs_expr(ex, inds)
+   return _pairs_expr(__module__, ex, inds)
 end
 
 end # module PairTools
